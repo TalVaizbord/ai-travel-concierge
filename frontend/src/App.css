@@ -587,3 +587,132 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* === Mobile & Tablet Responsive Fixes === */
+html,
+body,
+.app-shell {
+  overflow-x: hidden;
+}
+
+.markdown-body {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+@media (max-width: 980px) {
+  .planner-card {
+    position: static;
+    top: auto;
+  }
+
+  .app-grid {
+    grid-template-columns: 1fr;
+    padding: 14px;
+    gap: 16px;
+  }
+}
+
+@media (max-width: 640px) {
+  .app-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 12px 16px;
+  }
+
+  .brand h1 {
+    font-size: 1.05rem;
+  }
+
+  .brand p {
+    font-size: 0.75rem;
+  }
+
+  .header-badge {
+    font-size: 0.72rem;
+    padding: 4px 10px;
+  }
+
+  .planner-card {
+    padding: 16px;
+  }
+
+  .form-row {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+
+  .form-group input[type="text"],
+  .form-group input[type="number"],
+  .form-group input[type="date"],
+  .form-group select,
+  .form-group textarea,
+  .chat-form input {
+    font-size: 16px;
+  }
+
+  .meta-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .weather-days {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .weather-day {
+    min-width: 0;
+  }
+
+  .msg-card {
+    padding: 14px;
+  }
+
+  .msg-card.user {
+    max-width: 95%;
+  }
+
+  .markdown-body table {
+    font-size: 0.8rem;
+  }
+
+  .markdown-body th,
+  .markdown-body td {
+    padding: 6px 8px;
+  }
+
+  .chat-composer-card {
+    position: static;
+    padding: 12px;
+  }
+
+  .quick-prompts {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 6px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .quick-btn {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .chat-form {
+    gap: 8px;
+  }
+
+  .chat-form input {
+    min-width: 0;
+  }
+
+  .chat-form button {
+    padding: 10px 14px;
+    white-space: nowrap;
+  }
+
+  .welcome-box {
+    padding: 24px 16px;
+  }
+}
