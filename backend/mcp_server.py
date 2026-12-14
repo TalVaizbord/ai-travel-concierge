@@ -1,5 +1,6 @@
 import asyncio
 import os
+import sys
 import json
 from datetime import date, datetime
 import httpx
@@ -106,7 +107,7 @@ async def get_weather_forecast(city: str, start_date: str, end_date: str) -> dic
                     resolved_city = results[0].get("name", city)
                     country = results[0].get("country", "")
         except Exception as exc:
-            print(f"[Weather] Open-Meteo geocoding failed: {exc}", flush=True)
+            print(f"[Weather] Open-Meteo geocoding failed: {exc}", file=sys.stderr, flush=True)
 
         if lat is None or lon is None:
             try:
@@ -119,7 +120,7 @@ async def get_weather_forecast(city: str, start_date: str, end_date: str) -> dic
                     lat = float(top["lat"])
                     lon = float(top["lon"])
             except Exception as exc:
-                print(f"[Weather] Nominatim geocoding failed: {exc}", flush=True)
+                print(f"[Weather] Nominatim geocoding failed: {exc}", file=sys.stderr, flush=True)
 
         if lat is None or lon is None:
             return {"city": city, "error": f"Could not resolve coordinates for {city}"}
@@ -158,9 +159,9 @@ async def get_weather_forecast(city: str, start_date: str, end_date: str) -> dic
                         "forecast": forecast,
                     }
             else:
-                print(f"[Weather] Open-Meteo returned HTTP {om_res.status_code}", flush=True)
+                print(f"[Weather] Open-Meteo returned HTTP {om_res.status_code}", file=sys.stderr, flush=True)
         except Exception as exc:
-            print(f"[Weather] Open-Meteo forecast failed: {exc}", flush=True)
+            print(f"[Weather] Open-Meteo forecast failed: {exc}", file=sys.stderr, flush=True)
 
         # 3. Forecast Fallback: MET Norway
         try:
@@ -223,7 +224,7 @@ async def get_weather_forecast(city: str, start_date: str, end_date: str) -> dic
                         "forecast": forecast,
                     }
         except Exception as exc:
-            print(f"[Weather] MET Norway fallback failed: {exc}", flush=True)
+            print(f"[Weather] MET Norway fallback failed: {exc}", file=sys.stderr, flush=True)
 
     return {
         "city": resolved_city,

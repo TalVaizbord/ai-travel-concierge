@@ -18,8 +18,13 @@ load_dotenv()
 
 MCP_SERVER_PATH = Path(__file__).resolve().parent / "mcp_server.py"
 
-GROQ_MODELS = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
-GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.6-flash"]
+GROQ_MODELS = [
+    "openai/gpt-oss-120b",
+    "llama-3.3-70b-versatile",
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-20b",
+]
+GEMINI_MODELS = ["gemini-2.5-flash", "gemini-3.8-flash", "gemini-3.6-flash"]
 
 SESSIONS: dict[str, dict[str, Any]] = {}
 
@@ -45,18 +50,26 @@ Rules:
 4. Respect mobility strictly:
    - If the traveler has a rental car, include scenic drives/hikes within their max drive range and include car rental + fuel in the budget.
    - If they do NOT have a rental car, recommend only places reachable on foot or via public transport.
-5. In follow-up concierge chat messages, remember the trip details and use `search_local_places` or other tools whenever needed.
+5. In follow-up concierge chat messages, remember the trip details and use `search_local_places` or `search_events_and_activities` whenever needed to update the itinerary.
 6. Respond in the same language the user writes in (if mixed or unclear, default to Hebrew).
 """
 
 FINAL_SYNTHESIS_PROMPT = (
     "Stop calling tools now. Using all the real-time weather, flight, sports, and "
-    "activity data you already collected above, write the COMPLETE trip plan in Hebrew: "
+    "activity data you already collected above, write the COMPLETE updated trip plan in Hebrew: "
     "1) Budget breakdown table in the user's chosen currency, "
     "2) 2–3 recommended hotels/neighborhoods with links, "
     "3) Full day-by-day itinerary with times and costs, "
     "4) Direct clickable links for flights and sports tickets (if applicable)."
 )
+
+
+def _unwrap_exception(exc: BaseException) -> str:
+    """מחלץ את השגיאה הפנימית האמיתית מתוך ExceptionGroup של TaskGroup."""
+    sub_exceptions = getattr(exc, "exceptions", None)
+    if sub_exceptions:
+        return " | ".join(_unwrap_exception(sub) for sub in sub_exceptions)
+    return f"{type(exc).__name__}: {exc}"
 
 
 def _clean_schema(schema: dict[str, Any]) -> dict[str, Any]:
@@ -80,7 +93,6 @@ async def _execute_mcp_tool(
     tools_used: list[dict[str, Any]],
     extracted_meta: dict[str, Any],
 ) -> dict[str, Any]:
-    # חסימת לולאות אינסופיות על אותו כלי
     max_calls = 1 if name in ("get_weather_forecast", "get_flight_info") else 2
     if sum(1 for t in tools_used if t["tool"] == name) >= max_calls:
         return {
@@ -171,7 +183,7 @@ async def _run_with_groq(
                         tool_choice="auto",
                         temperature=0.4,
                     ),
-                    timeout=35.0,
+                    timeout=40.0,
                 )
                 used_model = model_name
                 break
@@ -226,7 +238,6 @@ async def _run_with_groq(
                 }
             )
 
-    # כפיית כתיבת הלו"ז אם המודל לא החזיר טקסט בסיום הלולאה
     if not final_text.strip():
         messages.append({"role": "user", "content": FINAL_SYNTHESIS_PROMPT})
         for model_name in GROQ_MODELS:
@@ -239,7 +250,7 @@ async def _run_with_groq(
                         messages=messages,
                         temperature=0.4,
                     ),
-                    timeout=35.0,
+                    timeout=40.0,
                 )
                 final_text = completion.choices[0].message.content or ""
                 extracted_meta["provider"] = "groq"
@@ -303,7 +314,7 @@ async def _run_with_gemini(
                             temperature=0.4,
                         ),
                     ),
-                    timeout=15.0,
+                    timeout=40.0,
                 )
                 used_model = model_name
                 break
@@ -351,7 +362,7 @@ async def _run_with_gemini(
                             temperature=0.4,
                         ),
                     ),
-                    timeout=20.0,
+                    timeout=40.0,
                 )
                 final_text = response.text or ""
                 if final_text.strip():
@@ -371,20 +382,28 @@ async def _run_agent_turn(
         env=os.environ.copy(),
     )
 
-    turn_history = history + [{"role": "user", "content": user_message}]
+    # מגבילים ל-6 הודעות אחרונות כדי למנוע חריגת טוקנים בצ'אט המשך
+    turn_history = history[-6:] + [{"role": "user", "content": user_message}]
 
     print("[MCP] Starting MCP server...", flush=True)
-    async with stdio_client(server_params) as (read, write):
-        async with ClientSession(read, write) as session:
-            await asyncio.wait_for(session.initialize(), timeout=15.0)
-            mcp_tools = (await asyncio.wait_for(session.list_tools(), timeout=15.0)).tools
-            print(f"[MCP] Connected. Loaded {len(mcp_tools)} tools.", flush=True)
+    try:
+        async with stdio_client(server_params) as (read, write):
+            async with ClientSession(read, write) as session:
+                await asyncio.wait_for(session.initialize(), timeout=15.0)
+                mcp_tools = (await asyncio.wait_for(session.list_tools(), timeout=15.0)).tools
+                print(f"[MCP] Connected. Loaded {len(mcp_tools)} tools.", flush=True)
 
-            try:
-                result = await _run_with_groq(session, mcp_tools, turn_history)
-            except Exception as groq_err:
-                print(f"[Fallback] Switching to Gemini ({groq_err})", flush=True)
-                result = await _run_with_gemini(session, mcp_tools, turn_history)
+                try:
+                    result = await _run_with_groq(session, mcp_tools, turn_history)
+                except Exception as groq_err:
+                    print(f"[Fallback] Switching to Gemini ({groq_err})", flush=True)
+                    result = await _run_with_gemini(session, mcp_tools, turn_history)
+    except BaseException as exc:
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            raise
+        real_error = _unwrap_exception(exc)
+        print(f"[Agent Error] {real_error}", flush=True)
+        raise RuntimeError(real_error) from None
 
     history.append({"role": "user", "content": user_message})
     history.append({"role": "assistant", "content": result["reply"]})
