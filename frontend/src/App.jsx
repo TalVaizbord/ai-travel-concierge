@@ -68,6 +68,10 @@ export default function App() {
     }
   }, [messages]);
 
+  useEffect(() => {
+    fetch(`${API_BASE}/health`).catch(() => {});
+  }, []);
+
   function toggleInterest(id) {
     setInterests((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
@@ -427,7 +431,7 @@ export default function App() {
                     </div>
                   ) : (
                     <p className="weather-note">
-                      {meta.weather.note || "התאריכים מחוץ לטווח 14 הימים לתחזית חיה."}
+                      {meta.weather.note || meta.weather.error || "התאריכים מחוץ לטווח 14 הימים לתחזית חיה."}
                     </p>
                   )}
                 </div>

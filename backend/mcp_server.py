@@ -43,115 +43,192 @@ def _weather_code_to_text(code: int) -> str:
 @mcp.tool()
 async def get_weather_forecast(city: str, start_date: str, end_date: str) -> dict:
     """
-    Get daily weather forecast for a city between start_date and end_date (YYYY-MM-DD).
-    Use this to schedule outdoor activities and hiking on clear days.
+    Get daily weather forecast for a city and date range (YYYY-MM-DD).
+    Uses Open-Meteo as primary and automatically falls back to Nominatim + MET Norway
+    if Open-Meteo rate-limits the server IP (e.g., HTTP 429 on cloud hosts).
     """
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        # 1. המרת שם עיר לקואורדינטות
-        geo_resp = await client.get(
-            "https://geocoding-api.open-meteo.com/v1/search",
-            params={"name": city, "count": 1, "language": "en", "format": "json"},
-        )
-        geo_data = geo_resp.json()
-        if not geo_data.get("results"):
-            return {"error": f"Could not find coordinates for city: {city}"}
+    from collections import defaultdict
+    from datetime import date, datetime
+    import httpx
 
-        loc = geo_data["results"][0]
-        lat, lon = loc["latitude"], loc["longitude"]
+    wmo_codes = {
+        0: "Clear sky",
+        1: "Mainly clear",
+        2: "Partly cloudy",
+        3: "Overcast",
+        45: "Fog",
+        48: "Fog",
+        51: "Light drizzle",
+        53: "Drizzle",
+        55: "Dense drizzle",
+        61: "Light rain",
+        63: "Moderate rain",
+        65: "Heavy rain",
+        71: "Light snow",
+        73: "Snow",
+        75: "Heavy snow",
+        80: "Rain showers",
+        81: "Moderate showers",
+        82: "Heavy showers",
+        95: "Thunderstorm",
+    }
 
-        # 2. בדיקה אם התאריכים בטווח התחזית החיה (עד 14 יום קדימה)
-        today = date.today()
-        try:
-            start_dt = datetime.strptime(start_date, "%Y-%m-%d").date()
-            end_dt = datetime.strptime(end_date, "%Y-%m-%d").date()
-        except ValueError:
-            return {"error": "Dates must be in YYYY-MM-DD format."}
+    start_date = start_date.strip()
+    end_date = end_date.strip()
+    headers = {"User-Agent": "ai-travel-concierge/1.0 (https://github.com/ai-travel-concierge)"}
 
-        days_ahead = (end_dt - today).days
-        if days_ahead > 14 or start_dt < today:
+    try:
+        dt_start = datetime.strptime(start_date, "%Y-%m-%d").date()
+        if (dt_start - date.today()).days > 15:
             return {
-                "city": loc["name"],
-                "country": loc.get("country"),
-                "note": (
-                    "Exact live forecast is only available up to 14 days ahead. "
-                    "Use typical seasonal weather for these dates when planning."
-                ),
-                "start_date": start_date,
-                "end_date": end_date,
+                "city": city,
+                "note": "התאריכים מחוץ לטווח 14 הימים לתחזית חיה.",
             }
+    except ValueError:
+        return {"city": city, "error": f"Invalid date format: {start_date} to {end_date}"}
 
-        # 3. שליפת תחזית יומית מ-Open-Meteo
-        weather_resp = await client.get(
-            "https://api.open-meteo.com/v1/forecast",
-            params={
-                "latitude": lat,
-                "longitude": lon,
-                "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weathercode",
-                "timezone": "auto",
-                "start_date": start_date,
-                "end_date": end_date,
-            },
-        )
-        w_data = weather_resp.json().get("daily", {})
+    async with httpx.AsyncClient(timeout=15.0, headers=headers) as client:
+        lat = lon = None
+        resolved_city = city
+        country = ""
 
-        forecast = []
-        dates = w_data.get("time", [])
-        for i, d in enumerate(dates):
-            forecast.append(
-                {
-                    "date": d,
-                    "temp_min_c": w_data["temperature_2m_min"][i],
-                    "temp_max_c": w_data["temperature_2m_max"][i],
-                    "rain_chance_pct": w_data["precipitation_probability_max"][i],
-                    "condition": _weather_code_to_text(w_data["weathercode"][i]),
-                }
+        # 1. Geocoding: Open-Meteo -> Nominatim fallback
+        try:
+            geo_res = await client.get(
+                "https://geocoding-api.open-meteo.com/v1/search",
+                params={"name": city, "count": 1, "language": "en", "format": "json"},
             )
+            if geo_res.status_code == 200:
+                results = geo_res.json().get("results") or []
+                if results:
+                    lat = results[0]["latitude"]
+                    lon = results[0]["longitude"]
+                    resolved_city = results[0].get("name", city)
+                    country = results[0].get("country", "")
+        except Exception as exc:
+            print(f"[Weather] Open-Meteo geocoding failed: {exc}", flush=True)
 
-        return {
-            "city": loc["name"],
-            "country": loc.get("country"),
-            "forecast": forecast,
-        }
+        if lat is None or lon is None:
+            try:
+                nom_res = await client.get(
+                    "https://nominatim.openstreetmap.org/search",
+                    params={"q": city, "format": "json", "limit": 1, "accept-language": "en"},
+                )
+                if nom_res.status_code == 200 and nom_res.json():
+                    top = nom_res.json()[0]
+                    lat = float(top["lat"])
+                    lon = float(top["lon"])
+            except Exception as exc:
+                print(f"[Weather] Nominatim geocoding failed: {exc}", flush=True)
 
+        if lat is None or lon is None:
+            return {"city": city, "error": f"Could not resolve coordinates for {city}"}
 
-@mcp.tool()
-async def search_events_and_activities(
-    city: str,
-    start_date: str,
-    end_date: str,
-    interests: str,
-    has_rental_car: bool = False,
-    max_drive_range: str = "city only",
-) -> dict:
-    """
-    Search live events (sports matches, concerts, festivals), nature/hiking trails,
-    and activities matching the traveler's dates, interests, and mobility.
-    """
-    client = _get_tavily_client()
-    mobility_str = (
-        f"accessible by car within {max_drive_range}"
-        if has_rental_car
-        else f"accessible by public transport ({max_drive_range})"
-    )
-    query = (
-        f"{city} {interests} events sports concerts hiking things to do "
-        f"between {start_date} and {end_date} {mobility_str}"
-    )
+        # 2. Forecast Primary: Open-Meteo
+        try:
+            om_res = await client.get(
+                "https://api.open-meteo.com/v1/forecast",
+                params={
+                    "latitude": lat,
+                    "longitude": lon,
+                    "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weathercode",
+                    "timezone": "auto",
+                    "start_date": start_date,
+                    "end_date": end_date,
+                },
+            )
+            if om_res.status_code == 200:
+                daily = om_res.json().get("daily", {})
+                dates = daily.get("time", [])
+                forecast = [
+                    {
+                        "date": d,
+                        "temp_min_c": daily["temperature_2m_min"][i],
+                        "temp_max_c": daily["temperature_2m_max"][i],
+                        "rain_chance_pct": daily.get("precipitation_probability_max", [0] * len(dates))[i] or 0,
+                        "condition": wmo_codes.get(daily.get("weathercode", [0] * len(dates))[i], "Cloudy"),
+                    }
+                    for i, d in enumerate(dates)
+                ]
+                if forecast:
+                    return {
+                        "city": resolved_city,
+                        "country": country,
+                        "source": "open-meteo",
+                        "forecast": forecast,
+                    }
+            else:
+                print(f"[Weather] Open-Meteo returned HTTP {om_res.status_code}", flush=True)
+        except Exception as exc:
+            print(f"[Weather] Open-Meteo forecast failed: {exc}", flush=True)
 
-    result = await asyncio.to_thread(
-        client.search, query=query, search_depth="basic", max_results=5
-    )
+        # 3. Forecast Fallback: MET Norway
+        try:
+            met_res = await client.get(
+                "https://api.met.no/weatherapi/locationforecast/2.0/compact",
+                params={"lat": round(lat, 4), "lon": round(lon, 4)},
+            )
+            if met_res.status_code == 200:
+                series = met_res.json().get("properties", {}).get("timeseries", [])
+                by_day: dict[str, dict] = defaultdict(
+                    lambda: {"temps": [], "precip": 0.0, "symbols": []}
+                )
+                for item in series:
+                    day_str = item["time"][:10]
+                    if start_date <= day_str <= end_date:
+                        details = item["data"]["instant"]["details"]
+                        if "air_temperature" in details:
+                            by_day[day_str]["temps"].append(details["air_temperature"])
+                        nxt = (
+                            item["data"].get("next_6_hours")
+                            or item["data"].get("next_1_hours")
+                            or item["data"].get("next_12_hours")
+                            or {}
+                        )
+                        sym = nxt.get("summary", {}).get("symbol_code")
+                        if sym:
+                            by_day[day_str]["symbols"].append(sym)
+                        precip = nxt.get("details", {}).get("precipitation_amount", 0.0) or 0.0
+                        by_day[day_str]["precip"] += precip
 
-    items = [
-        {
-            "title": r.get("title"),
-            "url": r.get("url"),
-            "snippet": r.get("content", "")[:350],
-        }
-        for r in result.get("results", [])
-    ]
-    return {"query_used": query, "results": items}
+                forecast = []
+                for day_str in sorted(by_day.keys()):
+                    info = by_day[day_str]
+                    if not info["temps"]:
+                        continue
+                    main_sym = info["symbols"][len(info["symbols"]) // 2] if info["symbols"] else "cloudy"
+                    clean_cond = (
+                        main_sym.split("_")[0]
+                        .replace("partlycloudy", "Partly cloudy")
+                        .replace("clearsky", "Clear sky")
+                        .replace("lightrain", "Light rain")
+                        .replace("heavyrain", "Heavy rain")
+                        .capitalize()
+                    )
+                    rain_pct = min(95, int(info["precip"] * 20)) if info["precip"] > 0 else (30 if "rain" in main_sym else 5)
+                    forecast.append(
+                        {
+                            "date": day_str,
+                            "temp_min_c": round(min(info["temps"]), 1),
+                            "temp_max_c": round(max(info["temps"]), 1),
+                            "rain_chance_pct": rain_pct,
+                            "condition": clean_cond,
+                        }
+                    )
+                if forecast:
+                    return {
+                        "city": resolved_city,
+                        "country": country,
+                        "source": "met.no",
+                        "forecast": forecast,
+                    }
+        except Exception as exc:
+            print(f"[Weather] MET Norway fallback failed: {exc}", flush=True)
 
+    return {
+        "city": resolved_city,
+        "error": "Weather providers temporarily unavailable on server.",
+    }
 
 @mcp.tool()
 async def get_flight_info(
