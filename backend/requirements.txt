@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+pydantic
+python-dotenv
+google-genai
+groq
+tavily-python
+httpx
+requests
+mcp<2
