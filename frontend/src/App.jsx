@@ -4,6 +4,7 @@ import remarkGfm from "remark-gfm";
 import "./App.css";
 
 const API_BASE = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
+const COMPACT_LAYOUT_QUERY = "(max-width: 1023px)";
 
 const CURRENCY_OPTIONS = [
   { code: "ILS", label: "₪ ILS" },
@@ -27,14 +28,27 @@ const QUICK_FOLLOWUPS = [
   "יש חנויות מותגים (כמו Uniqlo / Nike) באזור המומלץ?",
 ];
 
+const markdownComponents = {
+  table({ children }) {
+    return (
+      <div className="table-scroll">
+        <table>{children}</table>
+      </div>
+    );
+  },
+};
+
 function formatDateOffset(daysFromToday) {
   const d = new Date();
   d.setDate(d.getDate() + daysFromToday);
   return d.toISOString().split("T")[0];
 }
 
+function isCompactLayout() {
+  return window.matchMedia(COMPACT_LAYOUT_QUERY).matches;
+}
+
 export default function App() {
-  // Form state
   const [origin, setOrigin] = useState("Tel Aviv");
   const [destination, setDestination] = useState("Barcelona");
   const [startDate, setStartDate] = useState(() => formatDateOffset(3));
@@ -51,7 +65,6 @@ export default function App() {
   const [maxDriveRange, setMaxDriveRange] = useState("up to 1.5 hours");
   const [notes, setNotes] = useState("");
 
-  // Agent & Chat state
   const [sessionId, setSessionId] = useState(null);
   const [meta, setMeta] = useState({});
   const [messages, setMessages] = useState([]);
@@ -59,8 +72,13 @@ export default function App() {
   const [isPlanning, setIsPlanning] = useState(false);
   const [isChatting, setIsChatting] = useState(false);
   const [error, setError] = useState("");
+  const [plannerOpen, setPlannerOpen] = useState(true);
 
   const chatEndRef = useRef(null);
+  const workspaceRef = useRef(null);
+  const revealResultsRef = useRef(false);
+
+  const hasTripContext = isPlanning || messages.length > 0 || Boolean(sessionId);
 
   useEffect(() => {
     if (messages.length > 1) {
@@ -72,10 +90,22 @@ export default function App() {
     fetch(`${API_BASE}/health`).catch(() => {});
   }, []);
 
+  useEffect(() => {
+    if (!revealResultsRef.current || plannerOpen) return;
+    revealResultsRef.current = false;
+    workspaceRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [plannerOpen, isPlanning]);
+
   function toggleInterest(id) {
     setInterests((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
+  }
+
+  function collapsePlannerForResults() {
+    if (!isCompactLayout()) return;
+    revealResultsRef.current = true;
+    setPlannerOpen(false);
   }
 
   async function handlePlanTrip(e) {
@@ -90,6 +120,7 @@ export default function App() {
     setSessionId(null);
     setMeta({});
     setMessages([]);
+    collapsePlannerForResults();
 
     try {
       const res = await fetch(`${API_BASE}/api/plan`, {
@@ -125,6 +156,7 @@ export default function App() {
         },
       ]);
     } catch (err) {
+      setPlannerOpen(true);
       setError(
         err.message ||
           "לא ניתן להתחבר לשרת ה-Backend. ודא ש-uvicorn רץ על פורט 8000."
@@ -181,189 +213,260 @@ export default function App() {
     sendConciergeMessage(chatInput);
   }
 
+  const hasMetaCards =
+    meta.flight?.skyscanner_url ||
+    meta.weather ||
+    meta.sports?.ticket_links?.length > 0;
+
   return (
     <div className="app-shell">
       <header className="app-header">
         <div className="brand">
-          <span className="brand-icon">✈️</span>
-          <div>
+          <span className="brand-mark" aria-hidden="true">
+            ✈
+          </span>
+          <div className="brand-copy">
             <h1>AI Travel Concierge</h1>
             <p>סוכן תכנון טיולים מבוסס MCP + נתוני זמן אמת</p>
           </div>
         </div>
         {meta.model_used ? (
-          <div className="header-badge">
+          <div className="header-badge" dir="ltr">
             ⚡ {meta.provider?.toUpperCase()} · {meta.model_used}
           </div>
         ) : (
-          <div className="header-badge">MCP Agent Ready</div>
+          <div className="header-badge" dir="ltr">
+            MCP Agent Ready
+          </div>
         )}
       </header>
 
       <main className="app-grid">
-        {/* Sidebar: Trip Planner Form */}
-        <section className="planner-card">
-          <h2>הגדרות הטיול</h2>
-          <form onSubmit={handlePlanTrip}>
-            <div className="form-row">
-              <div className="form-group">
-                <label>מוצא</label>
-                <input
-                  type="text"
-                  value={origin}
-                  onChange={(e) => setOrigin(e.target.value)}
-                  placeholder="Tel Aviv"
-                  required
-                />
-              </div>
-              <div className="form-group">
-                <label>יעד (עיר באנגלית)</label>
-                <input
-                  type="text"
-                  value={destination}
-                  onChange={(e) => setDestination(e.target.value)}
-                  placeholder="Barcelona / Rome / Tokyo"
-                  required
-                />
-              </div>
-            </div>
+        <section
+          className={`planner-card ${plannerOpen ? "is-open" : "is-collapsed"}`}
+          aria-label="הגדרות הטיול"
+        >
+          <button
+            type="button"
+            className="planner-summary"
+            onClick={() => setPlannerOpen(true)}
+          >
+            <span className="planner-summary-text">
+              <span className="planner-summary-kicker">Edit Trip</span>
+              <span className="bidi-ltr planner-summary-route">
+                {origin.trim() || "Origin"} ⇄ {destination.trim() || "Destination"}
+              </span>
+              {isPlanning ? (
+                <span className="planner-summary-status">מתכנן את הטיול…</span>
+              ) : (
+                <span className="bidi-ltr planner-summary-meta">
+                  {startDate} – {endDate} · {budget} {currency}
+                </span>
+              )}
+            </span>
+            <span className="planner-edit-label">ערוך חיפוש</span>
+          </button>
 
-            <div className="form-row">
-              <div className="form-group">
-                <label>תאריך התחלה</label>
-                <input
-                  type="date"
-                  value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="form-group">
-                <label>תאריך חזרה</label>
-                <input
-                  type="date"
-                  value={endDate}
-                  onChange={(e) => setEndDate(e.target.value)}
-                  required
-                />
-              </div>
-            </div>
-
-            <div className="form-group">
-              <label>תקציב כולל</label>
-              <div className="budget-combo">
-                <input
-                  type="number"
-                  min={50}
-                  step={50}
-                  value={budget}
-                  onChange={(e) => setBudget(e.target.value)}
-                  required
-                />
-                <select
-                  value={currency}
-                  onChange={(e) => setCurrency(e.target.value)}
-                  aria-label="מטבע"
+          <div className="planner-body">
+            <div className="planner-heading">
+              <h2>הגדרות הטיול</h2>
+              {hasTripContext && (
+                <button
+                  type="button"
+                  className="show-results-btn"
+                  onClick={() => setPlannerOpen(false)}
                 >
-                  {CURRENCY_OPTIONS.map((c) => (
-                    <option key={c.code} value={c.code}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
+                  הצג תוצאות
+                </button>
+              )}
+            </div>
+
+            <form onSubmit={handlePlanTrip}>
+              <div className="form-row">
+                <div className="form-group">
+                  <label htmlFor="origin">מוצא</label>
+                  <input
+                    id="origin"
+                    type="text"
+                    value={origin}
+                    onChange={(e) => setOrigin(e.target.value)}
+                    placeholder="Tel Aviv"
+                    autoComplete="off"
+                    required
+                  />
+                </div>
+                <div className="form-group">
+                  <label htmlFor="destination">יעד (עיר באנגלית)</label>
+                  <input
+                    id="destination"
+                    type="text"
+                    value={destination}
+                    onChange={(e) => setDestination(e.target.value)}
+                    placeholder="Barcelona / Rome / Tokyo"
+                    autoComplete="off"
+                    required
+                  />
+                </div>
               </div>
-            </div>
 
-            <div className="form-group">
-              <label>אופי הטיול</label>
-              <select value={vibe} onChange={(e) => setVibe(e.target.value)}>
-                <option value="Balanced (City + Nature)">מאוזן (עיר + טבע)</option>
-                <option value="Fast-paced City Explorer">עירוני וקצב מהיר</option>
-                <option value="Nature & Outdoor Adventure">טבע וטיולים</option>
-                <option value="Food, Culture & Chill">אוכל, תרבות ורגוע</option>
-              </select>
-            </div>
+              <div className="form-row">
+                <div className="form-group">
+                  <label htmlFor="start-date">תאריך התחלה</label>
+                  <input
+                    id="start-date"
+                    type="date"
+                    dir="ltr"
+                    value={startDate}
+                    onChange={(e) => setStartDate(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="form-group">
+                  <label htmlFor="end-date">תאריך חזרה</label>
+                  <input
+                    id="end-date"
+                    type="date"
+                    dir="ltr"
+                    value={endDate}
+                    onChange={(e) => setEndDate(e.target.value)}
+                    required
+                  />
+                </div>
+              </div>
 
-            <div className="form-group">
-              <label>תחומי עניין</label>
-              <div className="chips-wrap">
-                {INTEREST_OPTIONS.map((opt) => (
-                  <button
-                    type="button"
-                    key={opt.id}
-                    className={`chip ${interests.includes(opt.id) ? "active" : ""}`}
-                    onClick={() => toggleInterest(opt.id)}
+              <div className="form-group">
+                <label htmlFor="budget">תקציב כולל</label>
+                <div className="budget-combo">
+                  <input
+                    id="budget"
+                    type="number"
+                    dir="ltr"
+                    min={50}
+                    step={50}
+                    value={budget}
+                    onChange={(e) => setBudget(e.target.value)}
+                    required
+                  />
+                  <select
+                    value={currency}
+                    onChange={(e) => setCurrency(e.target.value)}
+                    aria-label="מטבע"
                   >
-                    {opt.label}
-                  </button>
-                ))}
+                    {CURRENCY_OPTIONS.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
-            </div>
 
-            <label className="toggle-row">
-              <input
-                type="checkbox"
-                checked={hasRentalCar}
-                onChange={(e) => setHasRentalCar(e.target.checked)}
-              />
-              <span>שוכר רכב בטיול (מאפשר יציאה לטבע מחוץ לעיר)</span>
-            </label>
-
-            {hasRentalCar && (
               <div className="form-group">
-                <label>טווח נסיעה יומי מקסימלי</label>
-                <select
-                  value={maxDriveRange}
-                  onChange={(e) => setMaxDriveRange(e.target.value)}
-                >
-                  <option value="up to 45 minutes">עד 45 דקות</option>
-                  <option value="up to 1.5 hours">עד שעה וחצי</option>
-                  <option value="up to 2.5 hours">עד שעתיים וחצי</option>
+                <label htmlFor="vibe">אופי הטיול</label>
+                <select id="vibe" value={vibe} onChange={(e) => setVibe(e.target.value)}>
+                  <option value="Balanced (City + Nature)">מאוזן (עיר + טבע)</option>
+                  <option value="Fast-paced City Explorer">עירוני וקצב מהיר</option>
+                  <option value="Nature & Outdoor Adventure">טבע וטיולים</option>
+                  <option value="Food, Culture & Chill">אוכל, תרבות ורגוע</option>
                 </select>
               </div>
-            )}
 
-            <div className="form-group">
-              <label>הערות נוספות (אופציונלי)</label>
-              <textarea
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="למשל: מחפש משחק ספציפי, כשרות, טיול עם חברים..."
-              />
-            </div>
+              <div className="form-group">
+                <span className="field-label" id="interests-label">
+                  תחומי עניין
+                </span>
+                <div className="chips-wrap" role="group" aria-labelledby="interests-label">
+                  {INTEREST_OPTIONS.map((opt) => {
+                    const active = interests.includes(opt.id);
+                    return (
+                      <button
+                        type="button"
+                        key={opt.id}
+                        className={`chip ${active ? "active" : ""}`}
+                        aria-pressed={active}
+                        onClick={() => toggleInterest(opt.id)}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-            <button
-              type="submit"
-              className="primary-btn"
-              disabled={isPlanning || isChatting}
-            >
-              {isPlanning ? "הסוכן מתכנן את הטיול..." : "🚀 בנה מסלול עם AI"}
-            </button>
-          </form>
+              <label className="toggle-row">
+                <input
+                  type="checkbox"
+                  checked={hasRentalCar}
+                  onChange={(e) => setHasRentalCar(e.target.checked)}
+                />
+                <span>שוכר רכב בטיול (מאפשר יציאה לטבע מחוץ לעיר)</span>
+              </label>
+
+              {hasRentalCar && (
+                <div className="form-group">
+                  <label htmlFor="drive-range">טווח נסיעה יומי מקסימלי</label>
+                  <select
+                    id="drive-range"
+                    value={maxDriveRange}
+                    onChange={(e) => setMaxDriveRange(e.target.value)}
+                  >
+                    <option value="up to 45 minutes">עד 45 דקות</option>
+                    <option value="up to 1.5 hours">עד שעה וחצי</option>
+                    <option value="up to 2.5 hours">עד שעתיים וחצי</option>
+                  </select>
+                </div>
+              )}
+
+              <div className="form-group">
+                <label htmlFor="notes">הערות נוספות (אופציונלי)</label>
+                <textarea
+                  id="notes"
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="למשל: מחפש משחק ספציפי, כשרות, טיול עם חברים..."
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="primary-btn"
+                disabled={isPlanning || isChatting}
+              >
+                {isPlanning ? "הסוכן מתכנן את הטיול..." : "בנה מסלול עם AI"}
+              </button>
+            </form>
+          </div>
         </section>
 
-        {/* Main Workspace */}
-        <section className="workspace">
-          {error && <div className="error-banner">⚠️ {error}</div>}
+        <section className="workspace" ref={workspaceRef} aria-live="polite">
+          {error && (
+            <div className="error-banner" role="alert">
+              <span className="error-mark" aria-hidden="true">
+                !
+              </span>
+              <p>{error}</p>
+            </div>
+          )}
 
           {!isPlanning && messages.length === 0 && (
             <div className="welcome-box">
+              <p className="eyebrow">Travel Concierge</p>
               <h2>מתכנן הטיולים החכם שלך מוכן</h2>
               <p>
-                מלא את פרטי הטיול בצד ימין ולחץ על הכפתור. הסוכן יתחבר אוטומטית לשרת
-                ה-MCP, ישלוף נתוני אמת ויבנה לך תוכנית יום-אחר-יום עם תקציב מותאם.
+                מלא את פרטי הטיול ולחץ על הכפתור. הסוכן יתחבר אוטומטית לשרת ה-MCP,
+                ישלוף נתוני אמת ויבנה לך תוכנית יום-אחר-יום עם תקציב מותאם.
               </p>
               <div className="feature-pills">
                 <div className="feature-pill">
-                  <strong>🌤️ תחזית חיה (Open-Meteo)</strong>
-                  <span>התאמת ימי טיול וטבע למזג האוויר הצפוי</span>
+                  <strong>תחזית חיה</strong>
+                  <span>התאמת ימי טיול וטבע למזג האוויר הצפוי מ-Open-Meteo</span>
                 </div>
                 <div className="feature-pill">
-                  <strong>✈️ קישורי טיסה (Skyscanner)</strong>
-                  <span>חילוץ קישור מדויק לתאריכים והערכת מחיר</span>
+                  <strong>קישורי טיסה</strong>
+                  <span>חילוץ קישור Skyscanner מדויק לתאריכים והערכת מחיר</span>
                 </div>
                 <div className="feature-pill">
-                  <strong>🏟️ ספורט, אירועים וכרטיסים</strong>
+                  <strong>ספורט וכרטיסים</strong>
                   <span>חיפוש משחקים חיים וקישורי כרטיסים בזמן אמת</span>
                 </div>
               </div>
@@ -371,29 +474,60 @@ export default function App() {
           )}
 
           {isPlanning && (
-            <div className="loading-box">
-              <div className="spinner" />
-              <div>
-                <strong>הסוכן בפעולה...</strong>
-                <div style={{ fontSize: "0.85rem", color: "#94a3b8", marginTop: 4 }}>
-                  מתחבר לשרת ה-MCP, בודק תחזית מזג אוויר, טיסות, משחקים וכרטיסים
-                  (כ-15–30 שניות).
+            <div className="planning-state">
+              <div className="loading-box">
+                <div className="spinner" aria-hidden="true" />
+                <div>
+                  <strong>הסוכן בפעולה...</strong>
+                  <p>
+                    מתחבר לשרת ה-MCP, בודק תחזית מזג אוויר, טיסות, משחקים וכרטיסים
+                    (כ-15–30 שניות).
+                  </p>
+                </div>
+              </div>
+              <div className="skeleton-stack" aria-hidden="true">
+                <div className="skeleton-card">
+                  <span className="sk-line sk-short" />
+                  <span className="sk-line sk-title" />
+                  <span className="sk-pill" />
+                </div>
+                <div className="skeleton-card">
+                  <span className="sk-line sk-short" />
+                  <div className="sk-tiles">
+                    <span />
+                    <span />
+                    <span />
+                    <span />
+                  </div>
+                </div>
+                <div className="skeleton-card skeleton-itinerary">
+                  <span className="sk-line sk-short" />
+                  <span className="sk-line" />
+                  <span className="sk-line" />
+                  <span className="sk-line sk-mid" />
+                  <span className="sk-line" />
+                  <span className="sk-line sk-mid" />
                 </div>
               </div>
             </div>
           )}
 
-          {/* Meta Dashboard Cards (Flights + Weather + Sports Tickets) */}
-          {(meta.flight || meta.weather || meta.sports?.ticket_links?.length > 0) && (
+          {hasMetaCards && (
             <div className="meta-grid">
               {meta.flight?.skyscanner_url && (
-                <div className="meta-card">
+                <article className="meta-card meta-card--flight">
                   <div className="meta-card-title">
-                    <span>✈️ טיסות לתאריכים שנבחרו</span>
-                    <span>MCP Tool</span>
+                    <span>טיסות לתאריכים שנבחרו</span>
+                    <span className="meta-source" dir="ltr">
+                      MCP Tool
+                    </span>
                   </div>
-                  <div className="flight-route">
-                    {meta.flight.origin} ⇄ {meta.flight.destination}
+                  <div className="flight-route" dir="ltr">
+                    <span>{meta.flight.origin}</span>
+                    <span className="flight-arrow" aria-hidden="true">
+                      ⇄
+                    </span>
+                    <span>{meta.flight.destination}</span>
                   </div>
                   <a
                     href={meta.flight.skyscanner_url}
@@ -401,47 +535,21 @@ export default function App() {
                     rel="noreferrer"
                     className="skyscanner-link"
                   >
-                    בדוק מחירים ב-Skyscanner ↗
-                  </a>
-                </div>
-              )}
-
-              {meta.weather && (
-                <div className="meta-card">
-                  <div className="meta-card-title">
-                    <span>
-                      🌤️ מזג אוויר — {meta.weather.city || destination}
+                    בדוק מחירים ב-Skyscanner
+                    <span className="bidi-ltr" aria-hidden="true">
+                      ↗
                     </span>
-                    <span>Open-Meteo</span>
-                  </div>
-                  {Array.isArray(meta.weather.forecast) &&
-                  meta.weather.forecast.length > 0 ? (
-                    <div className="weather-days">
-                      {meta.weather.forecast.map((day) => (
-                        <div className="weather-day" key={day.date}>
-                          <strong>{day.date.slice(5)}</strong>
-                          <div>
-                            {Math.round(day.temp_min_c)}°–{Math.round(day.temp_max_c)}°C
-                          </div>
-                          <div style={{ color: "#94a3b8" }}>
-                            💧 {day.rain_chance_pct}% · {day.condition}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="weather-note">
-                      {meta.weather.note || meta.weather.error || "התאריכים מחוץ לטווח 14 הימים לתחזית חיה."}
-                    </p>
-                  )}
-                </div>
+                  </a>
+                </article>
               )}
 
               {meta.sports?.ticket_links?.length > 0 && (
-                <div className="meta-card">
+                <article className="meta-card meta-card--sports">
                   <div className="meta-card-title">
-                    <span>🏟️ אירועי ספורט וכרטיסים</span>
-                    <span>Live Search</span>
+                    <span>אירועי ספורט וכרטיסים</span>
+                    <span className="meta-source" dir="ltr">
+                      Live Search
+                    </span>
                   </div>
                   <div className="ticket-links-list">
                     {meta.sports.ticket_links.slice(0, 3).map((link, idx) => (
@@ -451,18 +559,59 @@ export default function App() {
                         target="_blank"
                         rel="noreferrer"
                         className="ticket-link-item"
+                        dir="ltr"
                       >
                         <span className="ticket-link-title">{link.title}</span>
-                        <span>↗</span>
+                        <span className="bidi-ltr ticket-arrow" aria-hidden="true">
+                          ↗
+                        </span>
                       </a>
                     ))}
                   </div>
-                </div>
+                </article>
+              )}
+
+              {meta.weather && (
+                <article className="meta-card meta-card--weather">
+                  <div className="meta-card-title">
+                    <span className="meta-card-heading">
+                      <span>מזג אוויר</span>
+                      <span className="bidi-ltr weather-city">
+                        {meta.weather.city || destination}
+                      </span>
+                    </span>
+                    <span className="meta-source" dir="ltr">
+                      Open-Meteo
+                    </span>
+                  </div>
+                  {Array.isArray(meta.weather.forecast) &&
+                  meta.weather.forecast.length > 0 ? (
+                    <div className="weather-days">
+                      {meta.weather.forecast.map((day) => (
+                        <div className="weather-day" key={day.date}>
+                          <strong className="bidi-ltr">{String(day.date || "").slice(5)}</strong>
+                          <div className="bidi-ltr weather-temp">
+                            {Math.round(day.temp_min_c)}°–{Math.round(day.temp_max_c)}°C
+                          </div>
+                          <div className="weather-detail">
+                            <span className="bidi-ltr">💧 {day.rain_chance_pct}%</span>
+                            <span className="weather-condition">{day.condition}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="weather-note">
+                      {meta.weather.note ||
+                        meta.weather.error ||
+                        "התאריכים מחוץ לטווח 14 הימים לתחזית חיה."}
+                    </p>
+                  )}
+                </article>
               )}
             </div>
           )}
 
-          {/* Itinerary & Concierge Chat Feed */}
           {messages.length > 0 && (
             <div className="chat-feed">
               {messages.map((msg, idx) => (
@@ -470,16 +619,16 @@ export default function App() {
                   <div className="msg-role">
                     {msg.role === "assistant"
                       ? idx === 0
-                        ? "🤖 תוכנית הטיול שלך"
-                        : "🤖 קונסיירז' AI"
-                      : "👤 אתה"}
+                        ? "תוכנית הטיול שלך"
+                        : "קונסיירז' AI"
+                      : "אתה"}
                   </div>
 
                   {msg.tools && msg.tools.length > 0 && (
                     <div className="tools-used-bar">
                       {msg.tools.map((t, tIdx) => (
-                        <span className="tool-tag" key={tIdx}>
-                          🔧 {t.tool}
+                        <span className="tool-tag" key={tIdx} dir="ltr">
+                          {t.tool}
                         </span>
                       ))}
                     </div>
@@ -487,19 +636,22 @@ export default function App() {
 
                   {msg.role === "assistant" ? (
                     <div className="markdown-body">
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                      <ReactMarkdown
+                        remarkPlugins={[remarkGfm]}
+                        components={markdownComponents}
+                      >
                         {msg.content}
                       </ReactMarkdown>
                     </div>
                   ) : (
-                    <div>{msg.content}</div>
+                    <div className="user-text">{msg.content}</div>
                   )}
                 </article>
               ))}
 
               {isChatting && (
-                <div className="loading-box">
-                  <div className="spinner" />
+                <div className="loading-box loading-box--chat">
+                  <div className="spinner" aria-hidden="true" />
                   <span>הקונסיירז' בודק מול הכלים ומנסח תשובה...</span>
                 </div>
               )}
@@ -508,10 +660,9 @@ export default function App() {
             </div>
           )}
 
-          {/* Follow-up Concierge Chat Bar */}
           {sessionId && !isPlanning && (
             <div className="chat-composer-card">
-              <div className="quick-prompts">
+              <div className="quick-prompts" aria-label="הצעות להמשך">
                 {QUICK_FOLLOWUPS.map((q) => (
                   <button
                     key={q}
@@ -531,6 +682,7 @@ export default function App() {
                   onChange={(e) => setChatInput(e.target.value)}
                   placeholder="שאל את הקונסיירז' (מסעדות, שינוי יום, חנויות, תחבורה)..."
                   disabled={isChatting}
+                  aria-label="הודעה לקונסיירז'"
                 />
                 <button type="submit" disabled={isChatting || !chatInput.trim()}>
                   שלח
